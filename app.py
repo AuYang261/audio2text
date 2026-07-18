@@ -8,6 +8,7 @@ from typing import Optional
 
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 
@@ -47,6 +48,7 @@ LAST_TASK_COOKIE = _env("APP_LAST_TASK_COOKIE", "whisper_last_task")
 MODEL_IDLE_UNLOAD_SECONDS = int(_env("WHISPER_MODEL_IDLE_UNLOAD_SECONDS", "0"))
 
 app = FastAPI(title="Faster-Whisper Web Demo")
+app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 
 
 class _StripPrefixMiddleware:
@@ -365,6 +367,8 @@ async def api_upload_done(request: Request, task_id: str):
     st = progress_get_task(task_id)
     if st is None:
         return JSONResponse(status_code=404, content={"error": "任务不存在或已过期"})
+    if getattr(st, "canceled", False):
+        return JSONResponse(status_code=400, content={"error": "任务已取消"})
 
     params = st.params or {}
     upload_dir = params.get("upload_dir")
@@ -386,6 +390,8 @@ async def api_upload_done(request: Request, task_id: str):
 
     with open(out_path, "wb") as outf:
         for i in chunks_received:
+            if getattr(st, "canceled", False):
+                return JSONResponse(status_code=400, content={"error": "任务已取消"})
             chunk_path = os.path.join(upload_dir, f"chunk_{i:06d}")
             with open(chunk_path, "rb") as inf:
                 shutil.copyfileobj(inf, outf)
@@ -397,9 +403,13 @@ async def api_upload_done(request: Request, task_id: str):
 
     def _worker() -> None:
         try:
+            if getattr(st, "canceled", False):
+                return
             progress_update(
                 task_id, status="running", progress=0.0, message="running"
             )
+            if getattr(st, "canceled", False):
+                return
             result = transcribe_file(
                 out_path,
                 beam_size=beam_size,
@@ -416,6 +426,8 @@ async def api_upload_done(request: Request, task_id: str):
             except Exception:
                 pass
 
+    if getattr(st, "canceled", False):
+        return JSONResponse(status_code=400, content={"error": "任务已取消"})
     threading.Thread(target=_worker, daemon=True).start()
     return {"ok": True}
 

@@ -486,8 +486,8 @@
 
                 <div class="field">
                     <label>&nbsp;</label>
-                    <button id="cancel" class="danger" disabled>终止当前转写</button>
-                    <div class="help">停止正在进行的任务</div>
+                    <button id="cancel" class="danger" disabled>终止当前任务</button>
+                    <div class="help">停止压缩、上传或转写</div>
                 </div>
             </div>
 
@@ -553,6 +553,7 @@
         </div>
     </div>
 
+    <script src="{{ request.scope.get('root_path','') }}/static/js/media-preprocessor.js"></script>
     <script>
         const $ = (id) => document.getElementById(id);
 
@@ -646,6 +647,8 @@
         });
         const SERVER_LAST_TASK = "{{ last_task_id | default('') }}";
         const BASE_PATH = "{{ request.scope.get('root_path','') }}";
+        const PREPROCESSOR = window.MediaPreprocessor;
+        let activeOperation = null;
 
                                     async function copyToClipboard(text) {
                                         // Prefer modern Clipboard API
@@ -699,11 +702,17 @@
                                     bindCopy('copySegments', () => $('segments')?.textContent);
 
 
-    function uploadWithProgress(url, formData, onProgress) {
+    function uploadWithProgress(url, formData, onProgress, operation) {
         return new Promise((resolve, reject) => {
             const xhr = new XMLHttpRequest();
+            operation?.xhrs.add(xhr);
             xhr.open('POST', url, true);
             xhr.responseType = 'json';
+
+            const finish = (callback) => (...args) => {
+                operation?.xhrs.delete(xhr);
+                callback(...args);
+            };
 
             xhr.upload.onprogress = (evt) => {
                 if (!evt.lengthComputable) return;
@@ -711,7 +720,7 @@
                 onProgress?.(pct);
             };
 
-            xhr.onload = () => {
+            xhr.onload = finish(() => {
                 // Handle auth redirect/401
                 if (xhr.status === 401) {
                     reject({ kind: 'auth', status: 401 });
@@ -723,10 +732,10 @@
                     return;
                 }
                 reject({ kind: 'http', status: xhr.status, data });
-            };
+            });
 
-            xhr.onerror = () => reject({ kind: 'network' });
-            xhr.onabort = () => reject({ kind: 'abort' });
+            xhr.onerror = finish(() => reject({ kind: 'network' }));
+            xhr.onabort = finish(() => reject({ kind: 'abort', userCancelled: !!operation?.userCancelled }));
             xhr.send(formData);
         });
     }
@@ -802,19 +811,21 @@
 
         function setBusy(isBusy, taskId = '') {
             $('btn').disabled = !!isBusy;
-            $('cancel').disabled = !isBusy || !taskId;
+            $('cancel').disabled = !isBusy;
             $('cancel').dataset.taskId = taskId || '';
         }
 
-        async function pollTask(taskId) {
+        async function pollTask(taskId, operation = activeOperation) {
             if (!taskId) return;
             setBusy(true, taskId);
+            if (operation) operation.taskId = taskId;
 
             // 让”识别语言：…”这行在转写开始就出现（先占位，完成后填真实值）。
             setMetaLine({});
 
             while (true) {
                 await sleep(600);
+                if (operation?.userCancelled || (activeOperation && activeOperation !== operation)) break;
                 let stResp, st;
                 try {
                     stResp = await fetch(`${BASE_PATH}/api/task/${taskId}`);
@@ -868,12 +879,14 @@
                     $('text').value = r.text || '';
                     $('segments').textContent = (r.segments || []).join('\n');
                     setBusy(false, '');
+                    if (activeOperation === operation) activeOperation = null;
                     break;
                 }
 
                 if (st.status === 'error') {
                     $('error').textContent = st.message || '转写失败';
                     setBusy(false, '');
+                    if (activeOperation === operation) activeOperation = null;
                     break;
                 }
             }
@@ -888,29 +901,26 @@
             $('status').textContent = '正在恢复上一次转写结果…';
             $('progress').classList.remove('hidden');
             $('progress').value = 0;
+            activeOperation = PREPROCESSOR.createOperation();
+            activeOperation.taskId = taskId;
             setBusy(true, taskId);
-            await pollTask(taskId);
+            await pollTask(taskId, activeOperation);
         })();
 
         $('cancel').addEventListener('click', async () => {
-            const taskId = $('cancel').dataset.taskId;
-            if (!taskId) return;
+            const operation = activeOperation || PREPROCESSOR.createOperation();
+            operation.taskId = operation.taskId || $('cancel').dataset.taskId || '';
+            activeOperation = operation;
             $('error').textContent = '';
-            try {
-                const resp = await fetch(`${BASE_PATH}/api/task/${taskId}/cancel`, { method: 'POST' });
-                const data = await resp.json();
-                if (resp.status === 401) {
-                    location.href = `${BASE_PATH}/login`;
-                    return;
-                }
-                if (!resp.ok) {
-                    $('error').textContent = data.error || ('终止失败，HTTP ' + resp.status);
-                    return;
-                }
-                $('status').textContent = '已请求终止，稍等片刻…';
-            } catch (e) {
-                $('error').textContent = String(e);
-            }
+            $('cancel').disabled = true;
+            await PREPROCESSOR.cancelOperation(operation, async (taskId) => {
+                await fetch(`${BASE_PATH}/api/task/${taskId}/cancel`, { method: 'POST' });
+            });
+            localStorage.removeItem('whisper_last_task');
+            $('status').textContent = '任务已终止';
+            $('progress').classList.add('hidden');
+            setBusy(false, '');
+            if (activeOperation === operation) activeOperation = null;
         });
 
         $('btn').addEventListener('click', async () => {
@@ -922,20 +932,45 @@
             $('progress').classList.add('hidden');
             $('progress').value = 0;
 
-            const f = $('file').files[0];
-            if (!f) {
+            const originalFile = $('file').files[0];
+            if (!originalFile) {
                 $('error').textContent = '请先选择一个音频/视频文件。';
                 return;
             }
+            let f = originalFile;
 
             const beam = parseInt($('beam').value || '5', 10);
             const language = $('language').value;
             const initial_prompt = getInitialPrompt();
 
-            $('btn').disabled = true;
+            const operation = PREPROCESSOR.createOperation();
+            activeOperation = operation;
             setBusy(true, '');
 
             try {
+                // ── Phase 0: preprocess in browser; failures fall back ─────
+                try {
+                    const prepared = await PREPROCESSOR.preprocessFile(originalFile, {
+                        operation,
+                        wrapperURL: `${BASE_PATH}/static/vendor/ffmpeg-wrapper/ffmpeg.js`,
+                        onProgress: (pct, message) => setProgress(pct, message),
+                    });
+                    f = prepared.file;
+                    if (prepared.usedProcessed) {
+                        const saved = Math.round(prepared.savingRatio * 100);
+                        setProgress(100, `预处理完成，体积减少 ${saved}%`);
+                    } else if (prepared.skipped) {
+                        $('status').textContent = '预计压缩不足 10%，直接上传原文件';
+                    } else {
+                        $('status').textContent = '实际压缩不足 10%，直接上传原文件';
+                    }
+                } catch (preprocessError) {
+                    if (preprocessError?.userCancelled || operation.userCancelled) throw preprocessError;
+                    f = originalFile;
+                    $('status').textContent = '浏览器预处理失败，已自动改为上传原文件';
+                }
+                if (operation.userCancelled) throw new PREPROCESSOR.UserCancelledError();
+
                 // ── Phase 1: create task (fast – no file) ──────────────────
                 $('status').textContent = '正在创建任务…';
                 const createResp = await fetch(`${BASE_PATH}/api/transcribe_async`, {
@@ -963,6 +998,7 @@
                     $('error').textContent = '未获取到任务ID';
                     return;
                 }
+                operation.taskId = taskId;
 
                 localStorage.setItem('whisper_last_task', taskId);
 
@@ -1015,13 +1051,15 @@
                                 (pct) => {
                                     chunkDone[i] = Math.round((pct / 100) * chunkSizes[i]);
                                     calcStats();
-                                }
+                                },
+                                operation
                             );
                             chunkDone[i] = chunkSizes[i];
                             calcStats();
                             return;
                         } catch (e) {
                             if (e && e.kind === 'auth') throw e;
+                            if (operation.userCancelled || e?.userCancelled) throw new PREPROCESSOR.UserCancelledError();
                             if (attempt < 2) await sleep(1000 * (attempt + 1));
                             else throw e;
                         }
@@ -1067,8 +1105,11 @@
                 setProgress(100, '上传完成，准备转写…');
 
                 // ── Phase 4: poll ──────────────────────────────────────────
-                await pollTask(taskId);
+                await pollTask(taskId, operation);
             } catch (e) {
+                if (e?.userCancelled || operation.userCancelled) {
+                    return;
+                }
                 if (e && e.kind === 'auth') {
                     location.href = `${BASE_PATH}/login`;
                     return;
@@ -1083,12 +1124,13 @@
                     return;
                 }
                 if (e && e.kind === 'abort') {
-                    $('error').textContent = '上传已取消。';
+                    $('error').textContent = '上传意外中断。';
                     return;
                 }
                 $('error').textContent = '操作失败：' + (e?.message || String(e));
             } finally {
-                if ($('cancel').dataset.taskId === '') {
+                if (activeOperation === operation && !operation.taskId) {
+                    activeOperation = null;
                     setBusy(false, '');
                 }
             }
