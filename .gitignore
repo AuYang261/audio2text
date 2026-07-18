@@ -3,5 +3,6 @@
 *.pid
 __pycache__/
 env/
+.worktrees/
 frpc*
 run_web_with_env.sh
