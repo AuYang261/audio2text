@@ -90,7 +90,10 @@ class _StripPrefixMiddleware:
                 new_path = p[len(self._PREFIX) :] or "/"
                 scope["path"] = new_path
                 scope["raw_path"] = new_path.encode("latin-1")
-                scope["root_path"] = self._PREFIX
+                # Uvicorn prepends --root-path to scope["path"].  Once the
+                # prefix is removed, a nested StaticFiles mount must receive
+                # an empty root_path or Starlette subtracts the prefix again.
+                scope["root_path"] = "" if new_path.startswith("/static/") else self._PREFIX
             elif not scope.get("root_path") and (
                 forwarded_prefix == self._PREFIX or (not forwarded_prefix and is_forwarded)
             ):

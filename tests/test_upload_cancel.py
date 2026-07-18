@@ -10,6 +10,27 @@ import app as app_module
 from progress import cancel, new_task
 
 
+def test_static_scope_with_uvicorn_root_path_is_normalized():
+    captured = []
+
+    async def inner(scope, _receive, _send):
+        captured.append(scope)
+
+    middleware = app_module._StripPrefixMiddleware(inner)
+    scope = {
+        "type": "http",
+        "path": "/audio2text/static/js/media-preprocessor.js",
+        "raw_path": b"/audio2text/static/js/media-preprocessor.js",
+        "root_path": "/audio2text",
+        "headers": [],
+    }
+
+    asyncio.run(middleware(scope, None, None))
+
+    assert captured[0]["path"] == "/static/js/media-preprocessor.js"
+    assert captured[0]["root_path"] == ""
+
+
 def test_upload_done_does_not_start_worker_for_cancelled_task(monkeypatch, tmp_path):
     task = new_task()
     (tmp_path / "chunk_000000").write_bytes(b"audio")
