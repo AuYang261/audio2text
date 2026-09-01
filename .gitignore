@@ -1,8 +1,11 @@
 *.txt
+!requirements.txt
 *.log
 *.pid
+audio2text.local.json
 __pycache__/
 env/
+.venv/
 .worktrees/
 frpc*
 run_web_with_env.sh

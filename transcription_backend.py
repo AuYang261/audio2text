@@ -1,0 +1,264 @@
+import importlib.util
+import platform
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Callable, Optional
+
+
+MetadataCallback = Callable[[dict], None]
+SegmentCallback = Callable[[float, float, float, str], None]
+CancellationCallback = Callable[[], bool]
+
+
+@dataclass(frozen=True)
+class BackendConfig:
+    name: str
+    model_size: str
+    device: str
+    compute_type: str
+
+    @property
+    def display_name(self) -> str:
+        if self.name == "mlx":
+            return "MLX Whisper（Apple GPU / Metal）"
+        return "Faster-Whisper"
+
+    @property
+    def display_device(self) -> str:
+        return "Apple GPU (Metal)" if self.name == "mlx" else self.device
+
+    @property
+    def display_compute_type(self) -> str:
+        return "float16" if self.name == "mlx" else self.compute_type
+
+
+_faster_model = None
+_faster_model_key = None
+_faster_model_lock = threading.Lock()
+_mlx_transcription_lock = threading.Lock()
+
+
+def _is_apple_silicon() -> bool:
+    return platform.system() == "Darwin" and platform.machine() == "arm64"
+
+
+def _mlx_is_available() -> bool:
+    return importlib.util.find_spec("mlx_whisper") is not None
+
+
+def resolve_backend(
+    requested: str,
+    model_size: str,
+    device: str,
+    compute_type: str,
+) -> BackendConfig:
+    backend = requested.strip().lower()
+    if backend == "auto":
+        backend = "mlx" if _is_apple_silicon() and _mlx_is_available() else "faster-whisper"
+
+    aliases = {"faster": "faster-whisper", "faster_whisper": "faster-whisper"}
+    backend = aliases.get(backend, backend)
+    if backend not in {"mlx", "faster-whisper"}:
+        raise ValueError("WHISPER_BACKEND 必须是 auto、mlx 或 faster-whisper")
+    if backend == "mlx" and not _is_apple_silicon():
+        raise RuntimeError("MLX 后端仅支持 Apple Silicon Mac")
+    if backend == "mlx" and not _mlx_is_available():
+        raise RuntimeError("未安装 mlx-whisper，无法启用 MLX 后端")
+
+    return BackendConfig(
+        name=backend,
+        model_size=model_size,
+        device=device,
+        compute_type=compute_type,
+    )
+
+
+def _mlx_model_repo(model_size: str) -> str:
+    if "/" in model_size or Path(model_size).exists():
+        return model_size
+    if model_size.endswith("-mlx"):
+        return f"mlx-community/whisper-{model_size}"
+    return f"mlx-community/whisper-{model_size}-mlx"
+
+
+def _get_faster_model(config: BackendConfig):
+    global _faster_model, _faster_model_key
+    key = (config.model_size, config.device, config.compute_type)
+    with _faster_model_lock:
+        if _faster_model is None or _faster_model_key != key:
+            from faster_whisper import WhisperModel
+
+            _faster_model = WhisperModel(
+                config.model_size,
+                device=config.device,
+                compute_type=config.compute_type,
+            )
+            _faster_model_key = key
+        return _faster_model
+
+
+def _format_timestamp(seconds: float) -> str:
+    total = int(seconds)
+    hours = total // 3600
+    minutes = (total % 3600) // 60
+    remaining_seconds = total % 60
+    return f"{hours:02d}:{minutes:02d}:{remaining_seconds:02d}"
+
+
+def _standardize_result(result: dict, language_probability: Optional[float] = None) -> dict:
+    raw_segments = result.get("segments") or []
+    duration = max((float(segment.get("end", 0.0)) for segment in raw_segments), default=0.0)
+    segments = [
+        (
+            f"[{_format_timestamp(float(segment.get('start', 0.0)))} -> "
+            f"{_format_timestamp(float(segment.get('end', 0.0)))}] "
+            f"{str(segment.get('text', '')).strip()}"
+        )
+        for segment in raw_segments
+        if str(segment.get("text", "")).strip()
+    ]
+    return {
+        "language": result.get("language"),
+        "language_probability": language_probability,
+        "duration": duration,
+        "duration_after_vad": duration,
+        "text": str(result.get("text", "")).strip(),
+        "segments": segments,
+    }
+
+
+def _transcribe_mlx(
+    config: BackendConfig,
+    audio_path: str,
+    beam_size: int,
+    language: Optional[str],
+    initial_prompt: Optional[str],
+) -> dict:
+    import mlx_whisper
+
+    with _mlx_transcription_lock:
+        result = mlx_whisper.transcribe(
+            audio_path,
+            path_or_hf_repo=_mlx_model_repo(config.model_size),
+            verbose=None,
+            # MLX Whisper does not implement beam search. best_of is used by
+            # its temperature fallback path while the first pass stays greedy.
+            best_of=max(1, beam_size),
+            language=language or None,
+            initial_prompt=initial_prompt or None,
+            fp16=True,
+        )
+    return _standardize_result(result)
+
+
+def _transcribe_faster(
+    config: BackendConfig,
+    audio_path: str,
+    beam_size: int,
+    language: Optional[str],
+    initial_prompt: Optional[str],
+    on_metadata: Optional[MetadataCallback],
+    on_segment: Optional[SegmentCallback],
+    is_canceled: Optional[CancellationCallback],
+) -> dict:
+    model = _get_faster_model(config)
+    raw_segments, info = model.transcribe(
+        audio_path,
+        beam_size=beam_size,
+        language=language or None,
+        initial_prompt=initial_prompt or None,
+    )
+    total_duration = float(info.duration_after_vad or info.duration or 0.0)
+    metadata = {
+        "language": info.language,
+        "language_probability": info.language_probability,
+        "duration": info.duration,
+        "duration_after_vad": info.duration_after_vad,
+    }
+    if on_metadata:
+        on_metadata(metadata)
+
+    segments = []
+    plain_parts = []
+    for segment in raw_segments:
+        if is_canceled and is_canceled():
+            raise RuntimeError("已终止")
+        text = segment.text.strip()
+        if text:
+            plain_parts.append(text)
+            segments.append(
+                f"[{_format_timestamp(segment.start)} -> {_format_timestamp(segment.end)}] {text}"
+            )
+        if on_segment:
+            on_segment(segment.start, segment.end, total_duration, text)
+
+    return {
+        **metadata,
+        "text": " ".join(plain_parts).strip(),
+        "segments": segments,
+    }
+
+
+def transcribe_audio(
+    config: BackendConfig,
+    audio_path: str,
+    beam_size: int,
+    language: Optional[str],
+    initial_prompt: Optional[str],
+    on_metadata: Optional[MetadataCallback] = None,
+    on_segment: Optional[SegmentCallback] = None,
+    is_canceled: Optional[CancellationCallback] = None,
+) -> dict:
+    if is_canceled and is_canceled():
+        raise RuntimeError("已终止")
+
+    if config.name == "mlx":
+        result = _transcribe_mlx(config, audio_path, beam_size, language, initial_prompt)
+        if is_canceled and is_canceled():
+            raise RuntimeError("已终止")
+        if on_metadata:
+            on_metadata(
+                {
+                    key: result.get(key)
+                    for key in ("language", "language_probability", "duration", "duration_after_vad")
+                }
+            )
+        if on_segment:
+            total_duration = float(result.get("duration") or 0.0)
+            on_segment(0.0, total_duration, total_duration, result.get("text", ""))
+        return result
+
+    return _transcribe_faster(
+        config,
+        audio_path,
+        beam_size,
+        language,
+        initial_prompt,
+        on_metadata,
+        on_segment,
+        is_canceled,
+    )
+
+
+def unload_backend(config: BackendConfig) -> bool:
+    global _faster_model, _faster_model_key
+    if config.name == "faster-whisper":
+        with _faster_model_lock:
+            was_loaded = _faster_model is not None
+            _faster_model = None
+            _faster_model_key = None
+        return was_loaded
+
+    try:
+        import mlx.core as mx
+        from mlx_whisper.transcribe import ModelHolder
+
+        with _mlx_transcription_lock:
+            was_loaded = ModelHolder.model is not None
+            ModelHolder.model = None
+            ModelHolder.model_path = None
+            mx.clear_cache()
+            return was_loaded
+    except ImportError:
+        return False

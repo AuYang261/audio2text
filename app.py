@@ -12,9 +12,6 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.requests import Request
 
-from faster_whisper import WhisperModel
-from tqdm import tqdm
-
 from auth import (
     SESSION_COOKIE_NAME,
     get_logged_in_user,
@@ -29,6 +26,7 @@ from progress import finish as progress_finish
 from progress import get_task as progress_get_task
 from progress import new_task as progress_new_task
 from progress import update as progress_update
+from transcription_backend import resolve_backend, transcribe_audio, unload_backend
 
 APP_DIR = Path(__file__).resolve().parent
 TEMPLATES = Jinja2Templates(directory=str(APP_DIR / "templates"))
@@ -42,12 +40,18 @@ def _env(key: str, default: str) -> str:
 MODEL_SIZE = _env("WHISPER_MODEL_SIZE", "large-v3")
 DEVICE = _env("WHISPER_DEVICE", "cuda")
 COMPUTE_TYPE = _env("WHISPER_COMPUTE_TYPE", "float16")
+BACKEND = resolve_backend(
+    _env("WHISPER_BACKEND", "auto"),
+    model_size=MODEL_SIZE,
+    device=DEVICE,
+    compute_type=COMPUTE_TYPE,
+)
 LAST_TASK_COOKIE = _env("APP_LAST_TASK_COOKIE", "whisper_last_task")
 
 # 空闲多久后自动释放模型（秒）。0 表示禁用。
 MODEL_IDLE_UNLOAD_SECONDS = int(_env("WHISPER_MODEL_IDLE_UNLOAD_SECONDS", "0"))
 
-app = FastAPI(title="Faster-Whisper Web Demo")
+app = FastAPI(title="Audio2Text Web Demo")
 app.mount("/static", StaticFiles(directory=str(APP_DIR / "static")), name="static")
 
 
@@ -102,8 +106,7 @@ class _StripPrefixMiddleware:
         await self._inner(scope, receive, send)
 
 
-_model: Optional[WhisperModel] = None
-_model_lock = threading.Lock()
+_model_state_lock = threading.Lock()
 _model_last_used_at = 0.0
 
 
@@ -113,38 +116,23 @@ def _touch_model_last_used() -> None:
 
 
 def _try_unload_model_if_idle(now: float) -> bool:
-    """空闲超过阈值时卸载模型，释放显存；返回是否发生卸载。"""
-    global _model
+    """空闲超过阈值时卸载模型，释放内存；返回是否发生卸载。"""
+    global _model_last_used_at
     if MODEL_IDLE_UNLOAD_SECONDS <= 0:
         return False
 
-    with _model_lock:
-        if _model is None:
+    with _model_state_lock:
+        if _model_last_used_at <= 0:
             return False
 
         idle = now - float(_model_last_used_at or 0.0)
         if idle < MODEL_IDLE_UNLOAD_SECONDS:
             return False
 
-        # Drop reference; memory will be released when GC runs.
-        _model = None
-
-    # Best-effort CUDA cache cleanup.
-    try:
-        if str(DEVICE).lower().startswith("cuda"):
-            import torch  # type: ignore
-
-            if torch.cuda.is_available():
-                torch.cuda.empty_cache()
-                # Some builds may not have ipc_collect; keep it best-effort.
-                try:
-                    torch.cuda.ipc_collect()
-                except Exception:
-                    pass
-    except Exception:
-        pass
-
-    return True
+        was_unloaded = unload_backend(BACKEND)
+        if was_unloaded:
+            _model_last_used_at = 0.0
+        return was_unloaded
 
 
 def _start_model_reaper_thread() -> None:
@@ -160,25 +148,8 @@ def _start_model_reaper_thread() -> None:
     threading.Thread(target=_reaper, daemon=True, name="whisper-model-reaper").start()
 
 
-def get_model() -> WhisperModel:
-    global _model
-    with _model_lock:
-        if _model is None:
-            _model = WhisperModel(MODEL_SIZE, device=DEVICE, compute_type=COMPUTE_TYPE)
-        _touch_model_last_used()
-        return _model
-
-
 # Start background model reaper (idle unload).
 _start_model_reaper_thread()
-
-
-def _fmt_time(sec: float) -> str:
-    total = int(sec)
-    h = total // 3600
-    m = (total % 3600) // 60
-    s = total % 60
-    return f"{h:02d}:{m:02d}:{s:02d}"
 
 
 def transcribe_file(
@@ -188,67 +159,50 @@ def transcribe_file(
     initial_prompt: Optional[str] = None,
     task_id: Optional[str] = None,
 ) -> dict:
-
-    model = get_model()
     _touch_model_last_used()
-
-    segments, info = model.transcribe(
-        audio_path,
-        beam_size=beam_size,
-        language=language or None,
-        initial_prompt=initial_prompt or None,
-    )
-
-    plain_parts = []
-    verbose_lines = []
-
-    total_dur = float(info.duration_after_vad or info.duration or 0.0)
     last_progress = -1.0
 
-    if task_id:
-        # 尽快把探测到的语言等 meta 写入任务，便于前端在转写开始阶段就显示。
+    def on_metadata(metadata: dict) -> None:
+        if task_id:
+            progress_update(
+                task_id,
+                status="running",
+                progress=0.0,
+                message="running",
+                result=metadata,
+            )
+
+    def on_segment(_start: float, end: float, total_duration: float, _text: str) -> None:
+        nonlocal last_progress
+        _touch_model_last_used()
+        if not task_id or total_duration <= 0:
+            return
+        progress = max(0.0, min(1.0, end / total_duration))
+        if progress - last_progress < 0.01 and progress != 1.0:
+            return
+        last_progress = progress
         progress_update(
             task_id,
-            status="running",
-            progress=0.0,
-            message="running",
-            result={
-                "language": info.language,
-                "language_probability": info.language_probability,
-                "duration": info.duration,
-                "duration_after_vad": info.duration_after_vad,
-            },
+            progress=progress,
+            message=f"{progress * 100:.0f}%",
         )
 
-    for s in segments:
-        _touch_model_last_used()
-        if task_id:
-            st = progress_get_task(task_id)
-            if st is not None and getattr(st, "canceled", False):
-                raise RuntimeError("已终止")
+    def is_canceled() -> bool:
+        if not task_id:
+            return False
+        state = progress_get_task(task_id)
+        return bool(state is not None and getattr(state, "canceled", False))
 
-        plain_parts.append(s.text)
-        verbose_lines.append(f"[{_fmt_time(s.start)} -> {_fmt_time(s.end)}] {s.text}")
-
-        if task_id and total_dur > 0:
-            p = max(0.0, min(1.0, float(s.end) / total_dur))
-            # Reduce update frequency (avoid too many writes).
-            if p - last_progress >= 0.01 or p == 1.0:
-                last_progress = p
-                progress_update(
-                    task_id,
-                    progress=p,
-                    message=f"{p * 100:.0f}%",
-                )
-
-    return {
-        "language": info.language,
-        "language_probability": info.language_probability,
-        "duration": info.duration,
-        "duration_after_vad": info.duration_after_vad,
-        "text": " ".join(plain_parts).strip(),
-        "segments": verbose_lines,
-    }
+    return transcribe_audio(
+        BACKEND,
+        audio_path=audio_path,
+        beam_size=beam_size,
+        language=language,
+        initial_prompt=initial_prompt,
+        on_metadata=on_metadata,
+        on_segment=on_segment,
+        is_canceled=is_canceled,
+    )
 
 
 @app.get("/api/task/{task_id}")
@@ -453,12 +407,13 @@ async def index(request: Request):
 
     last_task_id = request.cookies.get(LAST_TASK_COOKIE, "")
     return TEMPLATES.TemplateResponse(
-        "index.html",
-        {
-            "request": request,
+        request=request,
+        name="index.html",
+        context={
             "default_model": MODEL_SIZE,
-            "default_device": DEVICE,
-            "default_compute": COMPUTE_TYPE,
+            "default_device": BACKEND.display_device,
+            "default_compute": BACKEND.display_compute_type,
+            "backend_label": BACKEND.display_name,
             "last_task_id": last_task_id,
         },
     )
@@ -470,7 +425,7 @@ async def login_page(request: Request):
     if get_logged_in_user(request):
         root_path = request.scope.get("root_path", "")
         return RedirectResponse(url=f"{root_path}/", status_code=302)
-    return TEMPLATES.TemplateResponse("login.html", {"request": request})
+    return TEMPLATES.TemplateResponse(request=request, name="login.html")
 
 
 @app.post("/api/login")

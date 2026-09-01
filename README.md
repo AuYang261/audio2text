@@ -1,13 +1,42 @@
-# Faster-Whisper Web Demo
+# Audio2Text Web Demo
 
 *本项目基本由 VSCode Copilot with GPT5.2 完成（Vibe coding 大法好）*
 
-> 声明：本项目的语音转写能力由 **Faster-Whisper**提供。
+> 语音转写后端会自动适配平台：Apple Silicon Mac 优先使用 **MLX Whisper + Metal**，其他平台继续使用 **Faster-Whisper**。
 
 [![GitHub](https://img.shields.io/badge/GitHub-SYSTRAN%2Ffaster--whisper-181717?logo=github&logoColor=white)](https://github.com/SYSTRAN/faster-whisper)
 [![Hugging Face](https://img.shields.io/badge/Hugging%20Face-Systran/faster--whisper--large--v3-FFD21E?logo=huggingface&logoColor=black)](https://huggingface.co/Systran/faster-whisper-large-v3)
 
-这是一个基于 `faster-whisper` 的本地网页：上传音频/视频文件，然后在浏览器里拿到转写文本（含时间戳分段）。
+这是一个本地语音转文字网页：上传音频/视频文件，然后在浏览器里拿到转写文本（含时间戳分段）。
+
+## Apple Silicon Mac 运行
+
+`run_web.sh` 默认监听 `0.0.0.0`，本机和局域网均可访问（是否能从公网访问取决于路由器、防火墙和端口映射）：
+
+```bash
+/opt/homebrew/bin/python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+
+./run_web.sh --username admin --password '请设置自己的密码'
+```
+
+脚本通过 `nohup` 在后台启动服务。启动后访问：`http://127.0.0.1:8000/audio2text/`。
+
+停止服务：
+
+```bash
+./run_web.sh stop
+```
+
+用户名和密码只通过启动参数传入，无需设置环境变量。脚本会生成权限仅限当前用户的一次性配置，后台进程读取后立即删除。运行日志保存在 `audio2text.log`，进程号保存在 `audio2text.pid`；二者均不会提交到 Git。
+
+本地启动脚本默认使用完整、未量化的 `large-v3`：
+
+- `WHISPER_BACKEND=auto`：Apple Silicon Mac 自动选择 MLX，其他平台使用 Faster-Whisper
+- MLX：Apple GPU / Metal + `float16`
+- Faster-Whisper 兼容路径：CPU + `float32`
+
+如需手动选择后端，可使用 `--backend mlx` 或 `--backend faster-whisper`；也可用 `--port` 和 `--model` 修改端口与模型。
 
 ## 功能
 
@@ -31,25 +60,13 @@
 
 ### 2) 配置鉴权（必须）
 
-当前 `auth.py` **强制要求**设置以下环境变量，否则服务会启动失败：
-
-- `APP_USERNAME`
-- `APP_PASSWORD`
-- `APP_SESSION_SECRET`：建议用随机长字符串（用于 Cookie 签名）
-
-示例（bash）：
-
-```bash
-export APP_USERNAME="admin"
-export APP_PASSWORD="admin"
-export APP_SESSION_SECRET="please-change-to-a-long-random-string"
-```
+运行时直接使用 `run_web.sh --username <用户名> --password <密码>`，无需设置环境变量。Cookie 签名密钥由脚本在每次启动时自动随机生成。
 
 ### 3) 启动服务
 
 项目提供了脚本：
 
-- `run_web.sh`：启动 uvicorn（+ 可选 frpc）
+- `run_web.sh`：通过 `nohup` 后台运行，默认监听 `0.0.0.0`
 
 > 当前默认使用 `--root-path /audio2text`，方便后续挂到站点子路径。
 
@@ -57,8 +74,9 @@ export APP_SESSION_SECRET="please-change-to-a-long-random-string"
 
 - `http://127.0.0.1:8000/audio2text/`
 
-服务端可用环境变量：
+后端仍兼容以下环境变量，但使用启动参数即可，无需手动设置：
 
+- `WHISPER_BACKEND`（默认 `auto`，可选 `mlx` / `faster-whisper`）
 - `WHISPER_MODEL_SIZE`（默认 `large-v3`）
 - `WHISPER_DEVICE`（默认 `cuda`，没 GPU 可设成 `cpu`）
 - `WHISPER_COMPUTE_TYPE`（默认 `float16`，CPU 场景可用 `int8`）
@@ -177,7 +195,7 @@ client_max_body_size 1024m;
 - `templates/login.html`: 登录页
 - `auth.py`: 简单 Cookie Session（HMAC 签名）
 - `progress.py`: 内存任务状态（进度/取消/结果）
-- `run_web.sh`: 启动脚本
+- `run_web.sh`: 后台启动脚本
 - `frpc_web.toml`: FRP 客户端示例配置（内网服务器使用）
 - `requirements.txt`: Python 依赖
 
