@@ -66,6 +66,7 @@ Windows 脚本使用相同的自动硬件策略，也支持显式参数，例如
 
 - 网页端上传录音文件（`wav/mp3/m4a/flac/mp4` 等）
 - 可选择上传前压缩，关闭时直接上传原始文件
+- MLX 转写期间按内部解码窗口更新网页进度
 - 服务端调用 `faster_whisper.WhisperModel.transcribe()`
 - 返回：
   - 纯文本（拼接）

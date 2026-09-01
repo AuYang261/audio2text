@@ -1,4 +1,5 @@
 import ctypes
+import importlib
 import importlib.util
 import os
 import platform
@@ -6,6 +7,7 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Callable, Optional
 
 
@@ -232,21 +234,65 @@ def _transcribe_mlx(
     beam_size: int,
     language: Optional[str],
     initial_prompt: Optional[str],
+    on_metadata: Optional[MetadataCallback],
+    on_segment: Optional[SegmentCallback],
+    is_canceled: Optional[CancellationCallback],
 ) -> dict:
     import mlx_whisper
 
+    transcribe_module = importlib.import_module("mlx_whisper.transcribe")
+    seconds_per_frame = transcribe_module.HOP_LENGTH / transcribe_module.SAMPLE_RATE
+
+    class _ProgressBar:
+        def __init__(self, total: int = 0, **_kwargs):
+            self.total = max(0, int(total or 0))
+            self.processed = 0
+            if on_metadata and self.total > 0:
+                duration = self.total * seconds_per_frame
+                on_metadata(
+                    {
+                        "language": language or None,
+                        "language_probability": None,
+                        "duration": duration,
+                        "duration_after_vad": duration,
+                    }
+                )
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, _exc_type, _exc_value, _traceback):
+            return False
+
+        def update(self, frames: int) -> None:
+            if is_canceled and is_canceled():
+                raise RuntimeError("已终止")
+            self.processed = min(self.total, self.processed + max(0, int(frames)))
+            if on_segment and self.total > 0:
+                on_segment(
+                    0.0,
+                    self.processed * seconds_per_frame,
+                    self.total * seconds_per_frame,
+                    "",
+                )
+
     with _mlx_transcription_lock:
-        result = mlx_whisper.transcribe(
-            audio_path,
-            path_or_hf_repo=_mlx_model_repo(config.model_size),
-            verbose=None,
-            # MLX Whisper does not implement beam search. best_of is used by
-            # its temperature fallback path while the first pass stays greedy.
-            best_of=max(1, beam_size),
-            language=language or None,
-            initial_prompt=initial_prompt or None,
-            fp16=True,
-        )
+        original_tqdm = transcribe_module.tqdm
+        transcribe_module.tqdm = SimpleNamespace(tqdm=_ProgressBar)
+        try:
+            result = mlx_whisper.transcribe(
+                audio_path,
+                path_or_hf_repo=_mlx_model_repo(config.model_size),
+                verbose=None,
+                # MLX Whisper does not implement beam search. best_of is used by
+                # its temperature fallback path while the first pass stays greedy.
+                best_of=max(1, beam_size),
+                language=language or None,
+                initial_prompt=initial_prompt or None,
+                fp16=True,
+            )
+        finally:
+            transcribe_module.tqdm = original_tqdm
     return _standardize_result(result)
 
 
@@ -312,7 +358,16 @@ def transcribe_audio(
         raise RuntimeError("已终止")
 
     if config.name == "mlx":
-        result = _transcribe_mlx(config, audio_path, beam_size, language, initial_prompt)
+        result = _transcribe_mlx(
+            config,
+            audio_path,
+            beam_size,
+            language,
+            initial_prompt,
+            on_metadata,
+            on_segment,
+            is_canceled,
+        )
         if is_canceled and is_canceled():
             raise RuntimeError("已终止")
         if on_metadata:

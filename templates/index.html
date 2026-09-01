@@ -821,18 +821,17 @@
             const language = meta.language || '识别中…';
             const p = (meta.language_probability ?? null);
             const duration = (meta.duration ?? null);
-            const durationAfterVad = (meta.duration_after_vad ?? null);
 
             const pText = (p === null || Number.isNaN(Number(p))) ? '--' : Number(p).toFixed(3);
-            const dText = (duration === null || Number.isNaN(Number(duration))) ? '--' : Number(duration).toFixed(2) + 's';
-            // 转为时:分:秒格式
-            const hours = Math.floor(duration / 3600);
-            const minutes = Math.floor((duration % 3600) / 60);
-            const seconds = Math.floor(duration % 60);
-            const dTextFormatted = hours > 0 ? `${hours}h ${minutes}m ${seconds}s` : (
-                minutes > 0 ? `${minutes}m ${seconds}s` :
-                    `${seconds}s`);
-            const vadText = (durationAfterVad === null || Number.isNaN(Number(durationAfterVad))) ? '--' : Number(durationAfterVad).toFixed(2) + 's';
+            const durationNumber = duration === null ? null : Number(duration);
+            let dTextFormatted = '--';
+            if (Number.isFinite(durationNumber)) {
+                const hours = Math.floor(durationNumber / 3600);
+                const minutes = Math.floor((durationNumber % 3600) / 60);
+                const seconds = Math.floor(durationNumber % 60);
+                dTextFormatted = hours > 0 ? `${hours}h ${minutes}m ${seconds}s` : (
+                    minutes > 0 ? `${minutes}m ${seconds}s` : `${seconds}s`);
+            }
 
             $('meta_data').textContent = `识别语言：${language} (p=${pText})，时长：${dTextFormatted}`;
         }
