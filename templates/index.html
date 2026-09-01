@@ -129,6 +129,24 @@
             min-height: 2.4em;
         }
 
+        .field .compressOption {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            min-height: auto;
+            margin-top: 8px;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+        }
+
+        .compressOption input {
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            accent-color: var(--primary);
+        }
+
         label {
             font-weight: 600;
         }
@@ -459,6 +477,10 @@
                     <label>录音文件</label>
                     <input id="file" type="file" accept="audio/*,video/*,.m4a,.mp3,.wav,.flac,.mp4" />
                     <div class="help">支持 m4a / mp3 / wav / flac / mp4 等格式</div>
+                    <label class="compressOption">
+                        <input id="compress" type="checkbox" checked />
+                        <span>上传前压缩（推荐）</span>
+                    </label>
                 </div>
 
                 <div class="field">
@@ -647,7 +669,14 @@
         const SERVER_LAST_TASK = "{{ last_task_id | default('') }}";
         const BASE_PATH = "{{ request.scope.get('root_path','') }}";
         const PREPROCESSOR = window.MediaPreprocessor;
+        const COMPRESSION_KEY = 'whisper_compress_upload';
+        const compressionToggle = $('compress');
         let activeOperation = null;
+
+        compressionToggle.checked = localStorage.getItem(COMPRESSION_KEY) !== '0';
+        compressionToggle.addEventListener('change', () => {
+            localStorage.setItem(COMPRESSION_KEY, compressionToggle.checked ? '1' : '0');
+        });
 
                                     async function copyToClipboard(text) {
                                         // Prefer modern Clipboard API
@@ -941,32 +970,37 @@
             const beam = parseInt($('beam').value || '5', 10);
             const language = $('language').value;
             const initial_prompt = getInitialPrompt();
+            const shouldCompress = compressionToggle.checked;
 
             const operation = PREPROCESSOR.createOperation();
             activeOperation = operation;
             setBusy(true, '');
 
             try {
-                // ── Phase 0: preprocess in browser; failures fall back ─────
-                try {
-                    const prepared = await PREPROCESSOR.preprocessFile(originalFile, {
-                        operation,
-                        wrapperURL: `${BASE_PATH}/static/vendor/ffmpeg-wrapper/ffmpeg.js`,
-                        onProgress: (pct, message) => setProgress(pct, message),
-                    });
-                    f = prepared.file;
-                    if (prepared.usedProcessed) {
-                        const saved = Math.round(prepared.savingRatio * 100);
-                        setProgress(100, `预处理完成，体积减少 ${saved}%`);
-                    } else if (prepared.skipped) {
-                        $('status').textContent = '预计压缩不足 10%，直接上传原文件';
-                    } else {
-                        $('status').textContent = '实际压缩不足 10%，直接上传原文件';
+                // ── Phase 0: optional browser preprocessing ────────────────
+                if (shouldCompress) {
+                    try {
+                        const prepared = await PREPROCESSOR.preprocessFile(originalFile, {
+                            operation,
+                            wrapperURL: `${BASE_PATH}/static/vendor/ffmpeg-wrapper/ffmpeg.js`,
+                            onProgress: (pct, message) => setProgress(pct, message),
+                        });
+                        f = prepared.file;
+                        if (prepared.usedProcessed) {
+                            const saved = Math.round(prepared.savingRatio * 100);
+                            setProgress(100, `预处理完成，体积减少 ${saved}%`);
+                        } else if (prepared.skipped) {
+                            $('status').textContent = '预计压缩不足 10%，直接上传原文件';
+                        } else {
+                            $('status').textContent = '实际压缩不足 10%，直接上传原文件';
+                        }
+                    } catch (preprocessError) {
+                        if (preprocessError?.userCancelled || operation.userCancelled) throw preprocessError;
+                        f = originalFile;
+                        $('status').textContent = '浏览器预处理失败，已自动改为上传原文件';
                     }
-                } catch (preprocessError) {
-                    if (preprocessError?.userCancelled || operation.userCancelled) throw preprocessError;
-                    f = originalFile;
-                    $('status').textContent = '浏览器预处理失败，已自动改为上传原文件';
+                } else {
+                    $('status').textContent = '已关闭压缩，直接上传原文件';
                 }
                 if (operation.userCancelled) throw new PREPROCESSOR.UserCancelledError();
 
