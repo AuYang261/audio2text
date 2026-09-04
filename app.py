@@ -38,8 +38,8 @@ def _env(key: str, default: str) -> str:
 
 
 MODEL_SIZE = _env("WHISPER_MODEL_SIZE", "large-v3")
-DEVICE = _env("WHISPER_DEVICE", "cuda")
-COMPUTE_TYPE = _env("WHISPER_COMPUTE_TYPE", "float16")
+DEVICE = _env("WHISPER_DEVICE", "auto")
+COMPUTE_TYPE = _env("WHISPER_COMPUTE_TYPE", "auto")
 BACKEND = resolve_backend(
     _env("WHISPER_BACKEND", "auto"),
     model_size=MODEL_SIZE,

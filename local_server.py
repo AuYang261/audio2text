@@ -22,6 +22,8 @@ def _write_config(args: argparse.Namespace) -> None:
         "port": args.port,
         "backend": args.backend,
         "model": args.model,
+        "device": args.device,
+        "compute_type": args.compute_type,
     }
     config_path = Path(args.config).resolve()
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -37,7 +39,17 @@ def _load_config(config_path: Path) -> dict[str, Any]:
     finally:
         config_path.unlink(missing_ok=True)
 
-    required = {"username", "password", "session_secret", "host", "port", "backend", "model"}
+    required = {
+        "username",
+        "password",
+        "session_secret",
+        "host",
+        "port",
+        "backend",
+        "model",
+        "device",
+        "compute_type",
+    }
     if not isinstance(config, dict) or not required.issubset(config):
         raise ValueError("本地启动配置无效")
     return config
@@ -57,8 +69,8 @@ def _serve(args: argparse.Namespace) -> None:
     # Model settings remain compatible with the original import-time configuration.
     os.environ["WHISPER_BACKEND"] = str(config["backend"])
     os.environ["WHISPER_MODEL_SIZE"] = str(config["model"])
-    os.environ["WHISPER_DEVICE"] = "cpu"
-    os.environ["WHISPER_COMPUTE_TYPE"] = "float32"
+    os.environ["WHISPER_DEVICE"] = str(config["device"])
+    os.environ["WHISPER_COMPUTE_TYPE"] = str(config["compute_type"])
     homebrew_bin = "/opt/homebrew/bin"
     current_path = os.environ.get("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
     if homebrew_bin not in current_path.split(os.pathsep):
@@ -87,6 +99,8 @@ def _parser() -> argparse.ArgumentParser:
     writer.add_argument("--port", type=_positive_port, required=True)
     writer.add_argument("--backend", choices=("auto", "mlx", "faster-whisper"), required=True)
     writer.add_argument("--model", required=True)
+    writer.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    writer.add_argument("--compute-type", default="auto")
     writer.set_defaults(handler=_write_config)
 
     server = subparsers.add_parser("serve")

@@ -1,5 +1,8 @@
+import ctypes
 import importlib.util
+import os
 import platform
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +40,7 @@ _faster_model = None
 _faster_model_key = None
 _faster_model_lock = threading.Lock()
 _mlx_transcription_lock = threading.Lock()
+_windows_dll_directory_handles = []
 
 
 def _is_apple_silicon() -> bool:
@@ -45,6 +49,78 @@ def _is_apple_silicon() -> bool:
 
 def _mlx_is_available() -> bool:
     return importlib.util.find_spec("mlx_whisper") is not None
+
+
+def _configure_windows_nvidia_runtime() -> None:
+    if os.name != "nt" or _windows_dll_directory_handles:
+        return
+
+    runtime_root = Path(sys.prefix) / "Lib" / "site-packages" / "nvidia"
+    runtime_bins = [
+        runtime_root / "cublas" / "bin",
+        runtime_root / "cudnn" / "bin",
+        runtime_root / "cuda_nvrtc" / "bin",
+    ]
+    existing_bins = [runtime_bin for runtime_bin in runtime_bins if runtime_bin.is_dir()]
+    if not existing_bins:
+        return
+
+    current_path = os.environ.get("PATH", "")
+    path_entries = current_path.split(os.pathsep)
+    for runtime_bin in reversed(existing_bins):
+        if str(runtime_bin) not in path_entries:
+            current_path = str(runtime_bin) + os.pathsep + current_path
+    os.environ["PATH"] = current_path
+
+    if hasattr(os, "add_dll_directory"):
+        for runtime_bin in existing_bins:
+            _windows_dll_directory_handles.append(os.add_dll_directory(str(runtime_bin)))
+
+
+def _cuda_runtime_error() -> Optional[str]:
+    if platform.system() == "Darwin":
+        return "macOS 不支持 NVIDIA CUDA"
+
+    _configure_windows_nvidia_runtime()
+    try:
+        import ctranslate2
+
+        if ctranslate2.get_cuda_device_count() < 1:
+            return "未检测到可用的 NVIDIA GPU"
+
+        if os.name == "nt":
+            ctypes.WinDLL("cublas64_12.dll")
+            ctypes.WinDLL("cudnn64_9.dll")
+        else:
+            ctypes.CDLL("libcublas.so.12")
+            ctypes.CDLL("libcudnn.so.9")
+    except (ImportError, OSError, RuntimeError) as exc:
+        return str(exc)
+    return None
+
+
+def _resolve_compute_type(device: str, requested: str) -> str:
+    import ctranslate2
+
+    supported = ctranslate2.get_supported_compute_types(device)
+    compute_type = requested.strip().lower()
+    if compute_type != "auto":
+        if compute_type not in supported:
+            available = ", ".join(sorted(supported))
+            raise ValueError(
+                f"{device} 不支持计算精度 {compute_type}；可用值：{available}"
+            )
+        return compute_type
+
+    preferences = (
+        ("int8_float16", "float16", "int8_float32", "float32")
+        if device == "cuda"
+        else ("int8", "int8_float32", "float32")
+    )
+    for candidate in preferences:
+        if candidate in supported:
+            return candidate
+    raise RuntimeError(f"{device} 没有可用的计算精度")
 
 
 def resolve_backend(
@@ -66,11 +142,33 @@ def resolve_backend(
     if backend == "mlx" and not _mlx_is_available():
         raise RuntimeError("未安装 mlx-whisper，无法启用 MLX 后端")
 
+    if backend == "mlx":
+        return BackendConfig(
+            name=backend,
+            model_size=model_size,
+            device="metal",
+            compute_type="float16",
+        )
+
+    resolved_device = device.strip().lower()
+    if resolved_device not in {"auto", "cuda", "cpu"}:
+        raise ValueError("WHISPER_DEVICE 必须是 auto、cuda 或 cpu")
+
+    cuda_error = None
+    if resolved_device in {"auto", "cuda"}:
+        cuda_error = _cuda_runtime_error()
+    if resolved_device == "auto":
+        resolved_device = "cuda" if cuda_error is None else "cpu"
+    elif resolved_device == "cuda" and cuda_error is not None:
+        raise RuntimeError(f"CUDA 不可用：{cuda_error}")
+
+    resolved_compute_type = _resolve_compute_type(resolved_device, compute_type)
+
     return BackendConfig(
         name=backend,
         model_size=model_size,
-        device=device,
-        compute_type=compute_type,
+        device=resolved_device,
+        compute_type=resolved_compute_type,
     )
 
 

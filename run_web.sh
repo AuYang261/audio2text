@@ -11,7 +11,7 @@ LOG_FILE="$PROJECT_DIR/audio2text.log"
 CONFIG_FILE="$PROJECT_DIR/audio2text.local.json"
 
 usage() {
-    echo "用法: $0 --username <用户名> --password <密码> [--host <地址>] [--port <端口>] [--backend <auto|mlx|faster-whisper>] [--model <模型>]" >&2
+    echo "用法: $0 --username <用户名> --password <密码> [--host <地址>] [--port <端口>] [--backend <auto|mlx|faster-whisper>] [--model <模型>] [--device <auto|cuda|cpu>] [--compute-type <精度>]" >&2
     echo "停止: $0 stop" >&2
 }
 
@@ -72,6 +72,8 @@ HOST="0.0.0.0"
 PORT="8000"
 BACKEND="auto"
 MODEL_SIZE="large-v3"
+DEVICE="auto"
+COMPUTE_TYPE="auto"
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -103,6 +105,16 @@ while [ "$#" -gt 0 ]; do
         --model)
             [ "$#" -ge 2 ] || { usage; exit 1; }
             MODEL_SIZE="$2"
+            shift 2
+            ;;
+        --device)
+            [ "$#" -ge 2 ] || { usage; exit 1; }
+            DEVICE="$2"
+            shift 2
+            ;;
+        --compute-type)
+            [ "$#" -ge 2 ] || { usage; exit 1; }
+            COMPUTE_TYPE="$2"
             shift 2
             ;;
         *)
@@ -149,7 +161,9 @@ fi
     --host "$HOST" \
     --port "$PORT" \
     --backend "$BACKEND" \
-    --model "$MODEL_SIZE"
+    --model "$MODEL_SIZE" \
+    --device "$DEVICE" \
+    --compute-type "$COMPUTE_TYPE"
 
 : >"$LOG_FILE"
 chmod 600 "$LOG_FILE"

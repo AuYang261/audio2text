@@ -9,9 +9,9 @@
 
 这是一个本地语音转文字网页：上传音频/视频文件，然后在浏览器里拿到转写文本（含时间戳分段）。
 
-## Apple Silicon Mac 运行
+## Linux / macOS 运行
 
-`run_web.sh` 默认监听 `0.0.0.0`，本机和局域网均可访问（是否能从公网访问取决于路由器、防火墙和端口映射）：
+`run_web.sh` 默认监听 `0.0.0.0`，本机和局域网均可访问（是否能从公网访问取决于路由器、防火墙和端口映射）。Apple Silicon Mac 会自动选择 MLX：
 
 ```bash
 /opt/homebrew/bin/python3.12 -m venv .venv
@@ -34,9 +34,33 @@
 
 - `WHISPER_BACKEND=auto`：Apple Silicon Mac 自动选择 MLX，其他平台使用 Faster-Whisper
 - MLX：Apple GPU / Metal + `float16`
-- Faster-Whisper 兼容路径：CPU + `float32`
+- Faster-Whisper：自动检测 NVIDIA CUDA；可用时优先使用 GPU，否则使用 CPU
+- CUDA 自动精度：优先 `int8_float16`，再根据显卡能力回退
+- CPU 自动精度：优先 `int8`
 
-如需手动选择后端，可使用 `--backend mlx` 或 `--backend faster-whisper`；也可用 `--port` 和 `--model` 修改端口与模型。
+如需手动指定，可使用 `--device cuda|cpu`、`--compute-type <精度>`、`--backend mlx|faster-whisper`；也可用 `--port` 和 `--model` 修改端口与模型。显式指定 `--device cuda` 时，如果 CUDA 运行库不可用，服务会在启动阶段直接报错。
+
+## Windows 运行
+
+先创建环境并安装依赖，然后使用 PowerShell 启动：
+
+```powershell
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\run_web.ps1 -Username admin -Password '请设置自己的密码'
+```
+
+停止服务：
+
+```powershell
+.\run_web.ps1 -Stop
+```
+
+Windows 脚本使用相同的自动硬件策略，也支持显式参数，例如：
+
+```powershell
+.\run_web.ps1 -Username admin -Password '请设置自己的密码' -Device cuda -ComputeType int8_float16 -Model large-v3
+```
 
 ## 功能
 
@@ -60,13 +84,14 @@
 
 ### 2) 配置鉴权（必须）
 
-运行时直接使用 `run_web.sh --username <用户名> --password <密码>`，无需设置环境变量。Cookie 签名密钥由脚本在每次启动时自动随机生成。
+Linux/macOS 使用 `run_web.sh --username <用户名> --password <密码>`；Windows 使用 `run_web.ps1 -Username <用户名> -Password <密码>`。无需设置鉴权环境变量，Cookie 签名密钥由脚本在每次启动时自动随机生成。
 
 ### 3) 启动服务
 
 项目提供了脚本：
 
-- `run_web.sh`：通过 `nohup` 后台运行，默认监听 `0.0.0.0`
+- `run_web.sh`：Linux/macOS 后台启动脚本
+- `run_web.ps1`：Windows 后台启动脚本
 
 > 当前默认使用 `--root-path /audio2text`，方便后续挂到站点子路径。
 
@@ -78,8 +103,8 @@
 
 - `WHISPER_BACKEND`（默认 `auto`，可选 `mlx` / `faster-whisper`）
 - `WHISPER_MODEL_SIZE`（默认 `large-v3`）
-- `WHISPER_DEVICE`（默认 `cuda`，没 GPU 可设成 `cpu`）
-- `WHISPER_COMPUTE_TYPE`（默认 `float16`，CPU 场景可用 `int8`）
+- `WHISPER_DEVICE`（默认 `auto`，可选 `cuda` / `cpu`）
+- `WHISPER_COMPUTE_TYPE`（默认 `auto`，也可显式设置 `int8_float16`、`float16`、`int8` 等）
 
 ## 使用说明（网页）
 
@@ -195,7 +220,8 @@ client_max_body_size 1024m;
 - `templates/login.html`: 登录页
 - `auth.py`: 简单 Cookie Session（HMAC 签名）
 - `progress.py`: 内存任务状态（进度/取消/结果）
-- `run_web.sh`: 后台启动脚本
+- `run_web.sh`: Linux/macOS 后台启动脚本
+- `run_web.ps1`: Windows 后台启动脚本
 - `frpc_web.toml`: FRP 客户端示例配置（内网服务器使用）
 - `requirements.txt`: Python 依赖
 
