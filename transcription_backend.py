@@ -79,6 +79,17 @@ def _configure_windows_nvidia_runtime() -> None:
             _windows_dll_directory_handles.append(os.add_dll_directory(str(runtime_bin)))
 
 
+def _load_first_shared_library(names: tuple[str, ...]) -> None:
+    errors = []
+    for name in names:
+        try:
+            ctypes.CDLL(name)
+            return
+        except OSError as exc:
+            errors.append(f"{name}: {exc}")
+    raise OSError("；".join(errors))
+
+
 def _cuda_runtime_error() -> Optional[str]:
     if platform.system() == "Darwin":
         return "macOS 不支持 NVIDIA CUDA"
@@ -94,7 +105,7 @@ def _cuda_runtime_error() -> Optional[str]:
             ctypes.WinDLL("cublas64_12.dll")
             ctypes.WinDLL("cudnn64_9.dll")
         else:
-            ctypes.CDLL("libcublas.so.12")
+            _load_first_shared_library(("libcublas.so.13", "libcublas.so.12"))
             ctypes.CDLL("libcudnn.so.9")
     except (ImportError, OSError, RuntimeError) as exc:
         return str(exc)
