@@ -9,58 +9,95 @@
 
 这是一个本地语音转文字网页：上传音频/视频文件，然后在浏览器里拿到转写文本（含时间戳分段）。
 
-## Linux / macOS 运行
+## 安装
 
-`run_web.sh` 默认监听 `0.0.0.0`，本机和局域网均可访问（是否能从公网访问取决于路由器、防火墙和端口映射）。Apple Silicon Mac 会自动选择 MLX：
+### 1) 创建虚拟环境并安装依赖
 
-```bash
-/opt/homebrew/bin/python3.12 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-
-./run_web.sh --username admin --password '请设置自己的密码'
-```
-
-脚本通过 `nohup` 在后台启动服务。启动后访问：`http://127.0.0.1:8000/audio2text/`。
-
-停止服务：
-
-```bash
-./run_web.sh stop
-```
-
-用户名和密码只通过启动参数传入，无需设置环境变量。脚本会生成权限仅限当前用户的一次性配置，后台进程读取后立即删除。运行日志保存在 `audio2text.log`，进程号保存在 `audio2text.pid`；二者均不会提交到 Git。
-
-本地启动脚本默认使用完整、未量化的 `large-v3`：
-
-- `WHISPER_BACKEND=auto`：Apple Silicon Mac 自动选择 MLX，其他平台使用 Faster-Whisper
-- MLX：Apple GPU / Metal + `float16`
-- Faster-Whisper：自动检测 NVIDIA CUDA；可用时优先使用 GPU，否则使用 CPU
-- CUDA 自动精度：优先 `int8_float16`，再根据显卡能力回退
-- CPU 自动精度：优先 `int8`
-
-如需手动指定，可使用 `--device cuda|cpu`、`--compute-type <精度>`、`--backend mlx|faster-whisper`；也可用 `--port` 和 `--model` 修改端口与模型。显式指定 `--device cuda` 时，如果 CUDA 运行库不可用，服务会在启动阶段直接报错。
-
-## Windows 运行
-
-先创建环境并安装依赖，然后使用 PowerShell 启动：
+**Windows**
 
 ```powershell
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\run_web.ps1 -Username admin -Password '请设置自己的密码'
 ```
 
-停止服务：
+**Linux / macOS**
+
+```bash
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+也可以使用 [uv](https://github.com/astral-sh/uv)：
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install -r requirements.txt
+```
+
+### 2) 系统依赖
+
+FFmpeg **不是必需的**：音频解码由 PyAV 负责，其 wheel 已内置 FFmpeg，`wav/mp3/m4a/flac/mp4` 均可直接解码。仅当你需要自行预处理音频时才建议单独安装。
+
+### 3) 模型
+
+默认使用完整、未量化的 `large-v3`。若项目内存在 `models/faster-whisper-large-v3/`，启动时会自动使用该目录，转写期间不访问网络；否则会从 Hugging Face 下载（首次启动较慢）。
+
+## 运行
+
+`start.py` 会逐项询问以下内容，**直接回车即采用方括号内的默认值**。默认值取**上次成功启动时用的参数**（记在 `audio2text.last.json`，不提交到 Git）；第一次运行、或缓存不可用时，才用下表的值。优先级：**命令行参数 > 上次使用的 > 下表**。
+
+| 询问项 | 默认值（无缓存时） |
+| --- | --- |
+| 用户名 | `admin` |
+| 密码 | 每次都问；回车则自动生成一个 14 位随机密码 |
+| 监听地址 | `127.0.0.1` |
+| 端口 | `8000` |
+| 设备 | 自动检测：有可用 CUDA 则为 `cuda`，否则 `cpu` |
+| 计算精度 | `float16`（CPU 上为 `float32`） |
+| 模型 | `models/faster-whisper-large-v3`，不存在则为 `large-v3` |
+
+已通过命令行参数指定的项**不会再询问**：
 
 ```powershell
-.\run_web.ps1 -Stop
+# 只询问密码、地址、设备、精度、模型；用户名与端口直接采用给定值
+.\.venv\Scripts\python.exe start.py --username admin --port 9000
 ```
 
-Windows 脚本使用相同的自动硬件策略，也支持显式参数，例如：
+全部可用参数：
 
-```powershell
-.\run_web.ps1 -Username admin -Password '请设置自己的密码' -Device cuda -ComputeType int8_float16 -Model large-v3
+| 参数 | 说明 |
+| --- | --- |
+| `--username` | 用户名 |
+| `--password` | 密码 |
+| `--host-address` | 监听地址 |
+| `--port` | 端口 |
+| `--device` | `cuda` / `cpu` |
+| `--compute-type` | 计算精度，如 `float16`、`float32` |
+| `--model` | 模型名或本地目录 |
+| `--backend` | `auto` / `mlx` / `faster-whisper` |
+| `--no-input` | 完全不询问，未指定项全部使用默认值 |
+
+启动后会打印访问地址、登录信息以及实际使用的设备与精度。服务在后台运行，**不会弹出命令行窗口**，关掉启动它的终端也不会停。停止服务：
+
+```bash
+python start.py stop
 ```
+
+运行日志保存在 `audio2text.log`，进程号保存在 `audio2text.pid`，当前凭据记录在 `audio2text.credentials.json`（仅作记录，下次启动不会复用它），上次参数记录在 `audio2text.last.json`（**不含密码**）；均不会提交到 Git。
+
+> 默认使用 `--root-path /audio2text`，因此访问路径带前缀：`http://127.0.0.1:8000/audio2text/`
+
+### 精度策略
+
+默认使用完整、未量化的模型：
+
+- `WHISPER_BACKEND=auto`：Apple Silicon Mac 自动选择 MLX，其他平台使用 Faster-Whisper
+- MLX：Apple GPU / Metal + `float16`
+- Faster-Whisper：自动检测 NVIDIA CUDA；可用时优先使用 GPU，否则使用 CPU
+- CUDA 自动精度：优先 `float16`（Whisper 权重原生精度，不做量化），依次回退 `float32` / `bfloat16` / `int8_float16`
+- CPU 自动精度：优先 `float32`（不做量化），依次回退 `int8_float32` / `int8`
+
+> `auto` 不会选择 int8 量化精度，除非该设备上不存在任何非量化的可用精度。如需用精度换显存/速度，请显式指定，例如 `--compute-type int8_float16`。
 
 ## 功能
 
@@ -73,40 +110,16 @@ Windows 脚本使用相同的自动硬件策略，也支持显式参数，例如
   - 带时间戳的分段列表
   - 检测语言、时长信息
 
-## 安装
+## 环境变量（可选）
 
-建议使用虚拟环境。
+鉴权不需要环境变量：`start.py` 会把用户名密码写进一次性配置文件交给后台进程读取，Cookie 签名密钥每次启动随机生成。
 
-## 运行
-
-### 1) 安装依赖
-
-- Python 依赖：见 `requirements.txt`
-- 系统依赖：建议安装 FFmpeg（用于解码 m4a/mp3 等）
-
-### 2) 配置鉴权（必须）
-
-Linux/macOS 使用 `run_web.sh --username <用户名> --password <密码>`；Windows 使用 `run_web.ps1 -Username <用户名> -Password <密码>`。无需设置鉴权环境变量，Cookie 签名密钥由脚本在每次启动时自动随机生成。
-
-### 3) 启动服务
-
-项目提供了脚本：
-
-- `run_web.sh`：Linux/macOS 后台启动脚本
-- `run_web.ps1`：Windows 后台启动脚本
-
-> 当前默认使用 `--root-path /audio2text`，方便后续挂到站点子路径。
-
-启动后访问（本机）：
-
-- `http://127.0.0.1:8000/audio2text/`
-
-后端仍兼容以下环境变量，但使用启动参数即可，无需手动设置：
+后端仍兼容以下环境变量，但用 `start.py` 的参数即可，无需手动设置：
 
 - `WHISPER_BACKEND`（默认 `auto`，可选 `mlx` / `faster-whisper`）
 - `WHISPER_MODEL_SIZE`（默认 `large-v3`）
 - `WHISPER_DEVICE`（默认 `auto`，可选 `cuda` / `cpu`）
-- `WHISPER_COMPUTE_TYPE`（默认 `auto`，也可显式设置 `int8_float16`、`float16`、`int8` 等）
+- `WHISPER_COMPUTE_TYPE`（默认 `auto`，也可显式设置 `float16`、`float32`、`int8` 等）
 
 ## 使用说明（网页）
 
@@ -222,8 +235,10 @@ client_max_body_size 1024m;
 - `templates/login.html`: 登录页
 - `auth.py`: 简单 Cookie Session（HMAC 签名）
 - `progress.py`: 内存任务状态（进度/取消/结果）
-- `run_web.sh`: Linux/macOS 后台启动脚本
-- `run_web.ps1`: Windows 后台启动脚本
+- `start.py`: 跨平台交互式启动入口（默认全精度 `float16`）
+- `local_server.py`: 启动器调用的实际服务进程（`serve` / `write-config`）
+- `transcription_backend.py`: 后端选择与设备/精度自动决策
+- `models/faster-whisper-large-v3/`: 项目内自带的完整模型（不提交，运行时离线加载）
 - `frpc_web.toml`: FRP 客户端示例配置（内网服务器使用）
 - `requirements.txt`: Python 依赖
 

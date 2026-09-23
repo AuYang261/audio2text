@@ -3,6 +3,9 @@
 *.log
 *.pid
 audio2text.local.json
+audio2text.credentials.json
+audio2text.last.json
+models/
 __pycache__/
 env/
 .venv/

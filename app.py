@@ -253,9 +253,10 @@ async def api_transcribe_async(request: Request):
     except Exception:
         payload = {}
     beam_size = int(payload.get("beam_size", 5))
-    language = str(payload.get("language", "")).strip()
-    initial_prompt = str(payload.get("initial_prompt", "")).strip()
-    filename = str(payload.get("filename", "")).strip()
+    # JSON null 必须当作“自动检测”，否则 str(None) 会变成 "None" 并被当成语言代码。
+    language = str(payload.get("language") or "").strip()
+    initial_prompt = str(payload.get("initial_prompt") or "").strip()
+    filename = str(payload.get("filename") or "").strip()
 
     upload_dir = tempfile.mkdtemp(prefix="whisper_upload_")
     st = progress_new_task()

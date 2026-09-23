@@ -29,7 +29,7 @@ def configure_auth(username: str, password: str, session_secret: str) -> None:
 
 def _ensure_configured() -> None:
     if not any(APP_USERNAME) or not any(APP_PASSWORD) or not SESSION_SECRET:
-        raise RuntimeError("登录配置缺失，请使用 run_web.sh 并传入用户名和密码")
+        raise RuntimeError("登录配置缺失，请使用 start.py 启动并传入用户名和密码")
 
 
 def _sign(username: str) -> str:

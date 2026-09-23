@@ -125,10 +125,13 @@ def _resolve_compute_type(device: str, requested: str) -> str:
             )
         return compute_type
 
+    # auto 默认不做量化：优先选择原生/无损精度，int8 系列只作兜底。
+    # Whisper 权重原生为 float16，故 CUDA 首选 float16 —— 此前的 int8_float16
+    # 会量化权重，静默降低识别精度。
     preferences = (
-        ("int8_float16", "float16", "int8_float32", "float32")
+        ("float16", "float32", "bfloat16", "int8_float16", "int8_float32")
         if device == "cuda"
-        else ("int8", "int8_float32", "float32")
+        else ("float32", "int8_float32", "int8")
     )
     for candidate in preferences:
         if candidate in supported:
