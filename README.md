@@ -178,12 +178,24 @@ remotePort = 18000
 内网机上启动：
 
 ```bash
-# 1) 先启动 uvicorn（建议回环 + root-path）
-uvicorn app:app --host 127.0.0.1 --port 8000 --root-path /audio2text
+# 1) 启动 Audio2Text（默认回环地址 + /audio2text root path）
+python start.py
 
 # 2) 再启动 frpc
-frpc -c ./frpc_web.toml
+frpc -c ./frpc_audio2text.toml
 ```
+
+Windows 可使用 `install_autostart.ps1` 注册两个隐藏的登录自启任务：
+
+```powershell
+.\install_autostart.ps1
+```
+
+- `Audio2Text`：通过 `pythonw.exe autostart.py` 启动，不弹命令行窗口；凭据从已忽略的 `audio2text.credentials.json` 读取，不写进任务参数。
+- `Audio2Text-FRP`：直接运行 `frpc.exe -c frpc_audio2text.toml`。
+- 安装脚本只注册任务，不重启当前实例；任务会在下次用户登录时运行。
+
+> 同一个 FRP 服务端不能同时存在两个名为 `audio2text_18000` 的客户端代理。迁移客户端前，应先在旧机器执行 `sudo systemctl disable --now frpc_audio2text.service`，否则新客户端会持续报 `proxy already exists`。
 
 ### A（云服务器）宝塔 Nginx 配置
 
@@ -236,10 +248,12 @@ client_max_body_size 1024m;
 - `auth.py`: 简单 Cookie Session（HMAC 签名）
 - `progress.py`: 内存任务状态（进度/取消/结果）
 - `start.py`: 跨平台交互式启动入口（默认全精度 `float16`）
+- `autostart.py`: Windows 登录自启入口，从本地凭据和上次参数启动服务
+- `install_autostart.ps1`: 注册 Audio2Text 与 FRP 的隐藏登录自启任务
 - `local_server.py`: 启动器调用的实际服务进程（`serve` / `write-config`）
 - `transcription_backend.py`: 后端选择与设备/精度自动决策
-- `models/faster-whisper-large-v3/`: 项目内自带的完整模型（不提交，运行时离线加载）
-- `frpc_web.toml`: FRP 客户端示例配置（内网服务器使用）
+- `models/faster-whisper-large-v3/`: 项目内完整模型（不提交，运行时离线加载）
+- `frpc_audio2text.toml`: FRP 客户端配置（不提交）
 - `requirements.txt`: Python 依赖
 
 ## 接口
