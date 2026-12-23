@@ -185,14 +185,14 @@ python start.py
 frpc -c ./frpc_audio2text.toml
 ```
 
-Windows 可执行 `python autostart.py install` 注册两个登录自启任务：
+可执行 `python autostart.py install` 注册两个登录自启任务（跨平台：Windows 用计划任务，Linux 用 systemd 用户服务，macOS 用 launchd）：
 
-```powershell
-.\.venv\Scripts\python.exe autostart.py install
+```bash
+python autostart.py install
 ```
 
-- `Audio2Text`：通过 `pythonw.exe autostart.py` 启动，不弹命令行窗口；凭据从已忽略的 `audio2text.credentials.json` 读取，不写进任务参数。
-- `Audio2Text-FRP`：通过 `pythonw.exe frp_launcher.py` 以 `CREATE_NO_WINDOW` 无窗口运行 `frpc.exe -c frpc_audio2text.toml`。
+- `Audio2Text`：登录后运行 `autostart.py` 启动服务；凭据从已忽略的 `audio2text.credentials.json` 读取，不写进任务参数。Windows 下通过 `pythonw.exe` 启动，不弹命令行窗口。
+- `Audio2Text-FRP`：Windows 下通过 `pythonw.exe frp_launcher.py` 以 `CREATE_NO_WINDOW` 无窗口运行 `frpc.exe -c frpc_audio2text.toml`；Linux/macOS 直接运行 `frpc -c frpc_audio2text.toml`。
 - 安装动作只注册任务，不重启当前实例；任务会在下次用户登录时运行。
 
 > 同一个 FRP 服务端不能同时存在两个名为 `audio2text_18000` 的客户端代理。迁移客户端前，应先在旧机器执行 `sudo systemctl disable --now frpc_audio2text.service`，否则新客户端会持续报 `proxy already exists`。
@@ -248,7 +248,7 @@ client_max_body_size 1024m;
 - `auth.py`: 简单 Cookie Session（HMAC 签名）
 - `progress.py`: 内存任务状态（进度/取消/结果）
 - `start.py`: 跨平台交互式启动入口（默认全精度 `float16`）
-- `autostart.py`: 登录自启入口，从本地凭据和上次参数启动服务；`install` 子命令注册 Audio2Text 与 FRP 的隐藏登录自启任务
+- `autostart.py`: 登录自启入口，从本地凭据和上次参数启动服务；`install` 子命令跨平台注册登录自启（Windows 计划任务 / Linux systemd 用户服务 / macOS launchd）
 - `frp_launcher.py`: 登录自启入口，无窗口启动 `frpc.exe`
 - `local_server.py`: 启动器调用的实际服务进程（`serve` / `write-config`）
 - `transcription_backend.py`: 后端选择与设备/精度自动决策

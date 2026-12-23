@@ -63,11 +63,89 @@ foreach ($name in $audioTask, $frpTask) {{
     return 0
 
 
+def install_linux() -> int:
+    python = launcher.venv_python() or Path(sys.executable)
+    frpc = next((p for p in (ROOT / "frpc", ROOT / "frpc.exe") if p.is_file()), None)
+    sources = [str(python), str(ROOT / "autostart.py")]
+    units = {
+        "audio2text.service": f"""[Unit]
+Description=Audio2Text service
+
+[Service]
+Type=simple
+WorkingDirectory={ROOT}
+ExecStart={' '.join(sources)}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"""
+    }
+    if frpc is not None:
+        units["audio2text-frp.service"] = f"""[Unit]
+Description=Audio2Text FRP client
+
+[Service]
+Type=simple
+WorkingDirectory={ROOT}
+ExecStart={frpc} -c {ROOT / 'frpc_audio2text.toml'}
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+"""
+    unit_dir = Path.home() / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    for name, content in units.items():
+        (unit_dir / name).write_text(content, encoding="utf-8")
+    subprocess.run(["systemctl", "--user", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "--user", "enable", *units], check=True)
+    print(f"已注册 systemd 用户服务并设为登录自启：{', '.join(units)}（当前实例未重启；下次登录生效）")
+    return 0
+
+
+def install_macos() -> int:
+    python = launcher.venv_python() or Path(sys.executable)
+    jobs = {
+        "com.audio2text.service": [str(python), str(ROOT / "autostart.py")],
+        "com.audio2text.frp": [str(ROOT / "frpc"), "-c", str(ROOT / "frpc_audio2text.toml")],
+    }
+    agents = Path.home() / "Library" / "LaunchAgents"
+    agents.mkdir(parents=True, exist_ok=True)
+    for label, program in jobs.items():
+        if label.endswith(".frp") and not Path(program[0]).is_file():
+            continue
+        plist = f"""<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>{label}</string>
+    <key>ProgramArguments</key>
+    <array>{''.join(f'<string>{arg}</string>' for arg in program)}</array>
+    <key>WorkingDirectory</key><string>{ROOT}</string>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+</dict>
+</plist>
+"""
+        plist_path = agents / f"{label}.plist"
+        plist_path.write_text(plist, encoding="utf-8")
+        subprocess.run(["launchctl", "bootstrap", f"gui/{os.getuid()}", str(plist_path)], check=False)
+    print("已注册 launchd 登录自启任务（当前实例未重启；下次登录生效）")
+    return 0
+
+
 def install() -> int:
-    if os.name != "nt":
-        print("当前平台不支持 install 子命令（仅 Windows 计划任务自启）", file=sys.stderr)
-        return 1
-    return install_windows()
+    if sys.platform.startswith("win"):
+        return install_windows()
+    if sys.platform.startswith("linux"):
+        return install_linux()
+    if sys.platform == "darwin":
+        return install_macos()
+    print(f"当前平台不支持 install 子命令：{sys.platform}", file=sys.stderr)
+    return 1
 
 
 def start_service() -> int:
