@@ -38,7 +38,7 @@ $frpTask = {_ps_quote(FRP_TASK)}
 $audioAction = New-ScheduledTaskAction -Execute $pythonw -Argument ('"' + (Join-Path $root 'autostart.py') + '"') -WorkingDirectory $root
 $frpAction = New-ScheduledTaskAction -Execute $pythonw -Argument ('"' + (Join-Path $root 'frp_launcher.py') + '"') -WorkingDirectory $root
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $taskUser
-$settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
+$settings = New-ScheduledTaskSettingsSet -Hidden -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Days 0) -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
 Register-ScheduledTask -TaskName $audioTask -Action $audioAction -Trigger $trigger -Settings $settings -User $taskUser -RunLevel Limited -Force | Out-Null
 Register-ScheduledTask -TaskName $frpTask -Action $frpAction -Trigger $trigger -Settings $settings -User $taskUser -RunLevel Limited -Force | Out-Null
 foreach ($name in $audioTask, $frpTask) {{
